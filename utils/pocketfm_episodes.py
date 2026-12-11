@@ -18,9 +18,13 @@ HEADERS = {
 }
 
 MEDIA_URL_RE = re.compile(
-    r"https?://[^\s\"'<>\\]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s\"'<>\\]*)?",
+    r"https?://[^\s\"'<>\]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s\"'<>\]*)?",
     re.I,
 )
+
+
+def is_episode_url(url: str) -> bool:
+    return "/episode/" in urlparse(url.strip()).path.lower()
 
 
 def extract_show_id(url: str) -> str:
@@ -72,16 +76,40 @@ def _walk_json_for_episodes(obj, found_episodes: list, meta: dict):
             _walk_json_for_episodes(item, found_episodes, meta)
 
 
+async def _download_audio_from_response(resp: aiohttp.ClientResponse, url_str: str, ctype: str):
+    ext = ".mp3"
+    m_ext = re.search(r"\.(mp3|m4a|aac|ogg|wav)", url_str, re.I)
+    if m_ext:
+        ext = "." + m_ext.group(1).lower()
+    tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
+    total_bytes = 0
+    max_bytes = 150 * 1024 * 1024
+    async for chunk in resp.content.iter_chunked(65536):
+        total_bytes += len(chunk)
+        if total_bytes > max_bytes:
+            tmp_file.close()
+            os.remove(tmp_file.name)
+            return None, "Audio file exceeds 150 MB safety limit"
+        tmp_file.write(chunk)
+    tmp_file.close()
+    if total_bytes > 1024:
+        return tmp_file.name, None
+    os.remove(tmp_file.name)
+    return None, "Empty or non-audio response body"
+
+
 async def fetch_pocketfm_show(url: str) -> dict:
     clean_url = url.strip()
     show_id = extract_show_id(clean_url)
+    direct_ep_mode = is_episode_url(clean_url)
 
     result = {
         "show_id": show_id,
         "url": clean_url,
+        "is_episode_url": direct_ep_mode,
         "http_status": None,
         "protection_signal": "Unknown",
-        "title": "Pocket FM Show",
+        "title": "Pocket FM Episode" if direct_ep_mode else "Pocket FM Show",
         "image": None,
         "description": "",
         "total_episodes": 0,
@@ -140,6 +168,22 @@ async def fetch_pocketfm_show(url: str) -> dict:
     if meta.get("image"):
         result["image"] = meta["image"]
 
+    if direct_ep_mode:
+        result["total_episodes"] = 1
+        result["episodes"] = found_episodes
+        media_hits = MEDIA_URL_RE.findall(page_html)
+        direct_audio = next(
+            (u for u in media_hits if not u.lower().endswith(".m3u8") and ".m3u8?" not in u.lower()),
+            None,
+        )
+        if direct_audio or any(ep.get("media_url") for ep in found_episodes):
+            result["protection_signal"] = "200 OK — Episode Page Loaded + Media Candidate Detected"
+        elif media_hits:
+            result["protection_signal"] = "200 OK — Episode Page Loaded (HLS/Stream URL Found)"
+        else:
+            result["protection_signal"] = "200 OK — Episode Page Loaded, No Public Direct Audio File Exposed"
+        return result
+
     total_eps = meta.get("total_episodes", 0)
     if not total_eps:
         ep_counts = re.findall(r'"(?:totalEpisodes|total_episodes|episodeCount|episodesCount)"\s*:\s*(\d+)', page_html)
@@ -176,15 +220,20 @@ async def fetch_pocketfm_show(url: str) -> dict:
 
 
 async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
-    """Checks an episode and downloads its audio file if a public direct audio URL is exposed."""
+    """Checks an episode or direct /episode/ URL and downloads audio if a public direct audio file is exposed."""
+    direct_ep_mode = bool(show_data.get("is_episode_url"))
     episodes = show_data.get("episodes", [])
     ep_obj = next((e for e in episodes if e.get("ep_num") == ep_num), None)
+    if not ep_obj and direct_ep_mode and episodes:
+        ep_obj = episodes[0]
 
     base_url = show_data.get("url", "").rstrip("/")
     candidate_urls = []
     if ep_obj and ep_obj.get("media_url"):
         candidate_urls.append(("Parsed Media URL", ep_obj["media_url"]))
-    if base_url:
+    if direct_ep_mode and base_url:
+        candidate_urls.append(("Direct Episode URL", base_url))
+    elif base_url:
         candidate_urls.append(("Episode Page", f"{base_url}/episode-{ep_num}"))
 
     probe_status = "No Public Audio URL Exposed"
@@ -204,28 +253,7 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
                         content_type = ctype
 
                         if "audio/" in ctype.lower() or re.search(r"\.(mp3|m4a|aac|ogg|wav)(?:\?|$)", accessible_url, re.I):
-                            ext = ".mp3"
-                            m_ext = re.search(r"\.(mp3|m4a|aac|ogg|wav)", accessible_url, re.I)
-                            if m_ext:
-                                ext = "." + m_ext.group(1).lower()
-                            tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
-                            total_bytes = 0
-                            max_bytes = 150 * 1024 * 1024
-                            async for chunk in resp.content.iter_chunked(65536):
-                                total_bytes += len(chunk)
-                                if total_bytes > max_bytes:
-                                    tmp_file.close()
-                                    os.remove(tmp_file.name)
-                                    audio_error = "Audio file exceeds 150 MB safety limit"
-                                    break
-                                tmp_file.write(chunk)
-                            else:
-                                tmp_file.close()
-                                if total_bytes > 1024:
-                                    audio_path = tmp_file.name
-                                else:
-                                    os.remove(tmp_file.name)
-                                    audio_error = "Empty or non-audio response body"
+                            audio_path, audio_error = await _download_audio_from_response(resp, accessible_url, ctype)
                             break
 
                         if "text/html" in ctype.lower():
@@ -241,25 +269,7 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
                                     if aresp.status == 200 and ("audio/" in actype.lower() or re.search(r"\.(mp3|m4a|aac|ogg|wav)", str(aresp.url), re.I)):
                                         accessible_url = str(aresp.url)
                                         content_type = actype
-                                        m_ext = re.search(r"\.(mp3|m4a|aac|ogg|wav)", accessible_url, re.I)
-                                        ext = "." + m_ext.group(1).lower() if m_ext else ".mp3"
-                                        tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
-                                        total_bytes = 0
-                                        async for chunk in aresp.content.iter_chunked(65536):
-                                            total_bytes += len(chunk)
-                                            if total_bytes > 150 * 1024 * 1024:
-                                                tmp_file.close()
-                                                os.remove(tmp_file.name)
-                                                audio_error = "Audio file exceeds 150 MB safety limit"
-                                                break
-                                            tmp_file.write(chunk)
-                                        else:
-                                            tmp_file.close()
-                                            if total_bytes > 1024:
-                                                audio_path = tmp_file.name
-                                            else:
-                                                os.remove(tmp_file.name)
-                                                audio_error = "Audio body too small"
+                                        audio_path, audio_error = await _download_audio_from_response(aresp, accessible_url, actype)
                                         break
                             elif media_hits:
                                 probe_status = f"200 OK — HLS/Stream URL Found ({media_hits[0][:70]})"
@@ -279,7 +289,7 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
 
     return {
         "ep_num": ep_num,
-        "title": ep_obj["title"] if ep_obj else f"Episode {ep_num}",
+        "title": ep_obj["title"] if ep_obj else (show_data.get("title") or f"Episode {ep_num}"),
         "is_free": ep_obj.get("is_free") if ep_obj else None,
         "duration": ep_obj.get("duration") if ep_obj else None,
         "probe_status": probe_status,
