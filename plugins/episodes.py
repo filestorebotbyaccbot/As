@@ -12,7 +12,6 @@ POCKETFM_URL_RE = re.compile(r"https?://(?:www\.|m\.)?pocketfm\.com/\S+", re.I)
 
 
 def build_range_keyboard(show_id: str, total_eps: int) -> InlineKeyboardMarkup:
-    # Show exact total episodes if detected; fallback to 15 if 0
     count = total_eps if total_eps > 0 else 15
     buttons = []
     row = []
@@ -150,14 +149,17 @@ async def process_episode_request(client: Client, chat_id: int, show_id: str, ep
         audio_file = ep_res["audio_path"]
         try:
             await status.edit_text(f"Episode {ep_num} audio मिला — Telegram पर भेजा जा रहा है...")
+            ep_caption = (
+                f"**{show_data.get('title', 'Pocket FM')}**\n"
+                f"**Episode:** `{ep_num}`\n"
+                f"**Title:** {ep_res['title']}"
+            )
             await client.send_audio(
                 chat_id=chat_id,
                 audio=audio_file,
                 title=f"{show_data.get('title', 'Pocket FM')} - Ep {ep_num}",
                 performer="Pocket FM",
-                caption=f"**{show_data.get('title', 'Pocket FM')}**
-**Episode:** `{ep_num}`
-**Title:** {ep_res['title']}",
+                caption=ep_caption,
             )
             await status.delete()
         finally:
