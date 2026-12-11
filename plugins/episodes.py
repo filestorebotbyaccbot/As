@@ -69,7 +69,7 @@ def build_episodes_keyboard(show_id: str, start: int, end: int) -> InlineKeyboar
 async def start_cmd(client: Client, message: Message):
     await message.reply_text(
         "**Pocket FM Episode Fetcher & Checker Bot**\n\n"
-        "स्टोरी का **लिंक** भेजें। बोट कुल एपिसोड फेच करेगा, एपिसोड नंबर चुनने के बटन देगा, और यदि एपिसोड की ऑडियो फ़ाइल पब्लिक व सीधे उपलब्ध हुई तो उसे **ऑडियो फ़ाइल** के रूप में भेज देगा।"
+        "स्टोरी का **Show लिंक** या **Episode लिंक** भेजें। बोट रिस्पॉन्स/प्रोटेक्शन स्टेटस दिखाएगा और यदि पब्लिक व सीधी ऑडियो फ़ाइल उपलब्ध हुई तो उसे **ऑडियो फ़ाइल** के रूप में भेज देगा।"
     )
 
 
@@ -92,15 +92,41 @@ async def handle_message(client: Client, message: Message):
     match = POCKETFM_URL_RE.search(text)
     if not match:
         await message.reply_text(
-            "कृपया **Pocket FM स्टोरी का लिंक** भेजें (उदाहरण: `https://pocketfm.com/show/...`)।"
+            "कृपया **Pocket FM का लिंक** भेजें (उदाहरण: `https://pocketfm.com/show/...` या `https://pocketfm.com/episode/...`)।"
         )
         return
 
     url = match.group(0)
-    status = await message.reply_text("Fetching show details & total episodes...")
+    status = await message.reply_text("Checking Pocket FM link & public endpoints...")
 
     show_data = await fetch_pocketfm_show(url)
     await save_show_cache(show_data["show_id"], show_data)
+    await status.delete()
+
+    if show_data.get("is_episode_url"):
+        kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Check & Fetch This Episode", callback_data=f"ep_pick:{show_data['show_id']}:1")]]
+        )
+        caption = (
+            f"**{show_data['title']}**\n\n"
+            f"**Link Type:** `Direct /episode/ URL`\n"
+            f"**HTTP Status:** `{show_data['http_status']}`\n"
+            f"**Status / Protection:** `{show_data['protection_signal']}`\n\n"
+            f"इस एपिसोड की ऑडियो/एंडपॉइंट जाँच के लिए नीचे बटन दबाएँ:"
+        )
+        if show_data.get("image"):
+            try:
+                await client.send_photo(
+                    chat_id=message.chat.id,
+                    photo=show_data["image"],
+                    caption=caption,
+                    reply_markup=kb,
+                )
+                return
+            except Exception:
+                pass
+        await message.reply_text(caption, reply_markup=kb)
+        return
 
     total_eps = show_data["total_episodes"]
     total_display = str(total_eps) if total_eps > 0 else "Not detected in public HTML"
@@ -114,7 +140,6 @@ async def handle_message(client: Client, message: Message):
     )
 
     kb = build_range_keyboard(show_data["show_id"], total_eps)
-    await status.delete()
 
     if show_data.get("image"):
         try:
@@ -135,11 +160,11 @@ async def process_episode_request(client: Client, chat_id: int, show_id: str, ep
     status = await client.send_message(chat_id, f"Fetching Episode {ep_num}...")
     show_data = await get_show_cache(show_id)
     if not show_data:
-        await status.edit_text("Show cache expired. कृपया स्टोरी लिंक दोबारा भेजें।")
+        await status.edit_text("Show cache expired. कृपया लिंक दोबारा भेजें।")
         return
 
     total_eps = show_data.get("total_episodes", 0)
-    if total_eps > 0 and ep_num > total_eps:
+    if not show_data.get("is_episode_url") and total_eps > 0 and ep_num > total_eps:
         await status.edit_text(f"इस स्टोरी में कुल `{total_eps}` एपिसोड हैं। कृपया `1` से `{total_eps}` के बीच नंबर चुनें।")
         return
 
