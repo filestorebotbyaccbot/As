@@ -18,7 +18,7 @@ HEADERS = {
 }
 
 MEDIA_URL_RE = re.compile(
-    r"https?://[^\s"'<>\\]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s"'<>\\]*)?",
+    r"https?://[^\s\"'<>\\]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s\"'<>\\]*)?",
     re.I,
 )
 
@@ -140,7 +140,6 @@ async def fetch_pocketfm_show(url: str) -> dict:
     if meta.get("image"):
         result["image"] = meta["image"]
 
-    # Detect exact total episodes count first
     total_eps = meta.get("total_episodes", 0)
     if not total_eps:
         ep_counts = re.findall(r'"(?:totalEpisodes|total_episodes|episodeCount|episodesCount)"\s*:\s*(\d+)', page_html)
@@ -204,7 +203,6 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
                         accessible_url = str(resp.url)
                         content_type = ctype
 
-                        # Check if direct audio file
                         if "audio/" in ctype.lower() or re.search(r"\.(mp3|m4a|aac|ogg|wav)(?:\?|$)", accessible_url, re.I):
                             ext = ".mp3"
                             m_ext = re.search(r"\.(mp3|m4a|aac|ogg|wav)", accessible_url, re.I)
@@ -212,7 +210,7 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
                                 ext = "." + m_ext.group(1).lower()
                             tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
                             total_bytes = 0
-                            max_bytes = 150 * 1024 * 1024  # 150 MB safety cap
+                            max_bytes = 150 * 1024 * 1024
                             async for chunk in resp.content.iter_chunked(65536):
                                 total_bytes += len(chunk)
                                 if total_bytes > max_bytes:
@@ -230,7 +228,6 @@ async def inspect_and_download_episode(show_data: dict, ep_num: int) -> dict:
                                     audio_error = "Empty or non-audio response body"
                             break
 
-                        # If HTML page returned, check if a direct public audio file URL is embedded
                         if "text/html" in ctype.lower():
                             html_body = await resp.text()
                             media_hits = MEDIA_URL_RE.findall(html_body)
