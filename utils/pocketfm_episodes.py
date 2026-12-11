@@ -18,9 +18,10 @@ HEADERS = {
 }
 
 MEDIA_URL_RE = re.compile(
-    r"https?://[^\s\"'<>\]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s\"'<>\]*)?",
+    r"https?://[^\s\"'<>]+\.(?:mp3|m4a|aac|ogg|wav|m3u8)(?:\?[^\s\"'<>]*)?",
     re.I,
 )
+
 
 
 def is_episode_url(url: str) -> bool:
